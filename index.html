@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Banana2Bio Seller Hub</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #ffffff !important; color: #000000 !important; }
+    }
+    .hub-bg {
+      background:
+        radial-gradient(circle at 12% 10%, rgba(46, 125, 50, 0.10), transparent 36%),
+        radial-gradient(circle at 88% 85%, rgba(16, 120, 90, 0.10), transparent 38%),
+        radial-gradient(rgba(27, 67, 50, 0.08) 1px, transparent 1px) 0 0 / 16px 16px,
+        linear-gradient(150deg, #E8F5E9 0%, #F4FAF4 55%, #E3F2EC 100%);
+    }
+  </style>
+</head>
+<body class="bg-[#F4F8F2] text-[#173021] antialiased m-0 p-0">
+  <div id="root"></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

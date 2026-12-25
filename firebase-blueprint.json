@@ -1,0 +1,236 @@
+{
+  "entities": {
+    "ProcurementEntry": {
+      "title": "Procurement Entry",
+      "description": "Raw banana waste or material purchase logged by a seller.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "date": { "type": "string", "maxLength": 20 },
+        "supplier": { "type": "string", "maxLength": 120 },
+        "distanceKm": { "type": "number" },
+        "material": { "type": "string", "maxLength": 80 },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 16 },
+        "costInr": { "type": "number" },
+        "batchId": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "date", "supplier", "material", "quantity", "unit", "costInr"]
+    },
+    "ConsumableItem": {
+      "title": "Consumable Stock Item",
+      "description": "Packaging or raw consumable stock tracked with low-stock threshold.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "itemName": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "maxLength": 40 },
+        "quantity": { "type": "number" },
+        "unit": { "type": "string", "maxLength": 16 },
+        "lowThreshold": { "type": "number" },
+        "unitCostInr": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "itemName", "quantity", "unit", "lowThreshold"]
+    },
+    "ProductionDrum": {
+      "title": "Production Drum",
+      "description": "Scaled submerged aqueous fermentation drum (50/100/200 L+).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "drumId": { "type": "string", "maxLength": 40 },
+        "batchId": { "type": "string", "maxLength": 64 },
+        "sampleId": { "type": "string", "maxLength": 20 },
+        "volumeL": { "type": "number" },
+        "baselineWaterTds": { "type": "number" },
+        "startDate": { "type": "string", "maxLength": 20 },
+        "targetDays": { "type": "integer" },
+        "status": { "type": "string", "maxLength": 24 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "drumId", "batchId", "sampleId", "volumeL", "startDate", "status"]
+    },
+    "DailyTask": {
+      "title": "Daily Fermentation Task",
+      "description": "Daily submerged-fermentation checklist log for an active drum.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "drumId": { "type": "string", "maxLength": 40 },
+        "taskDate": { "type": "string", "maxLength": 20 },
+        "stirred": { "type": "boolean" },
+        "solidsSubmerged": { "type": "boolean" },
+        "kahmSkimmed": { "type": "boolean" },
+        "ventChecked": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "drumId", "taskDate"]
+    },
+    "BatchReading": {
+      "title": "Batch Sensor & QC Reading",
+      "description": "pH, TDS, source label, and structured QC tags per batch.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "sampleId": { "type": "string", "maxLength": 20 },
+        "batchId": { "type": "string", "maxLength": 64 },
+        "ph": { "type": ["number", "null"] },
+        "tds": { "type": ["number", "null"] },
+        "source": { "type": "string", "maxLength": 24 },
+        "qcTag": { "type": "string", "maxLength": 120 },
+        "qcResult": { "type": "string", "maxLength": 20 },
+        "recordedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "sampleId", "source", "qcResult", "recordedAt"]
+    },
+    "BatchState": {
+      "title": "Batch QC & Approval State",
+      "description": "Current QC lock status, latest pH/TDS, and optional Lab Ion Assay per batch.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "sampleId": { "type": "string", "maxLength": 20 },
+        "batchId": { "type": "string", "maxLength": 64 },
+        "qcStatus": { "type": "string", "maxLength": 20 },
+        "bottlingLocked": { "type": "boolean" },
+        "qcReason": { "type": "string", "maxLength": 240 },
+        "latestPh": { "type": ["number", "null"] },
+        "latestTds": { "type": ["number", "null"] },
+        "lastSource": { "type": "string", "maxLength": 24 },
+        "bottlingDate": { "type": "string", "maxLength": 20 },
+        "isPublicApproved": { "type": "boolean" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "sampleId", "batchId", "qcStatus", "bottlingLocked"]
+    },
+    "BottlingRun": {
+      "title": "Bottling Yield Run",
+      "description": "Strained volume, bottle counts, filtration loss %, and best-before date.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "bottlingDate": { "type": "string", "maxLength": 20 },
+        "batchId": { "type": "string", "maxLength": 64 },
+        "sampleId": { "type": "string", "maxLength": 20 },
+        "drumVolumeL": { "type": "number" },
+        "strainedL": { "type": "number" },
+        "lossPct": { "type": "number" },
+        "b500": { "type": "integer" },
+        "b1": { "type": "integer" },
+        "b5": { "type": "integer" },
+        "bestBeforeDate": { "type": "string", "maxLength": 20 },
+        "costInr": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "bottlingDate", "batchId", "sampleId", "drumVolumeL", "strainedL"]
+    },
+    "RejectedDisposal": {
+      "title": "Rejected Batch Disposal",
+      "description": "Audit log of spoiled/rejected batches and financial cost loss.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "disposalDate": { "type": "string", "maxLength": 20 },
+        "batchId": { "type": "string", "maxLength": 64 },
+        "sampleId": { "type": "string", "maxLength": 20 },
+        "reason": { "type": "string", "maxLength": 160 },
+        "litresLost": { "type": "number" },
+        "costLossInr": { "type": "number" },
+        "method": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "disposalDate", "batchId", "sampleId", "reason"]
+    },
+    "BuyerOrder": {
+      "title": "Buyer Order",
+      "description": "Bottle sale recorded to a farmer or dealer.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "orderDate": { "type": "string", "maxLength": 20 },
+        "buyerName": { "type": "string", "maxLength": 120 },
+        "village": { "type": "string", "maxLength": 80 },
+        "crop": { "type": "string", "maxLength": 40 },
+        "sampleId": { "type": "string", "maxLength": 20 },
+        "batchId": { "type": "string", "maxLength": 64 },
+        "bottleSize": { "type": "string", "maxLength": 16 },
+        "quantity": { "type": "integer" },
+        "litres": { "type": "number" },
+        "unitPriceInr": { "type": "number" },
+        "totalInr": { "type": "number" },
+        "paymentStatus": { "type": "string", "maxLength": 16 },
+        "paymentMode": { "type": "string", "maxLength": 24 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "orderDate", "buyerName", "sampleId", "bottleSize", "quantity", "unitPriceInr", "totalInr", "paymentStatus"]
+    },
+    "LabAssay": {
+      "title": "Lab Ion Verification Assay",
+      "description": "Optional verified lab ion assay (N, P, K+, Na+, Cl- in mg/L).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "sampleId": { "type": "string", "maxLength": 20 },
+        "batchId": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "maxLength": 32 },
+        "nitrateAmmoniumN": { "type": ["number", "null"] },
+        "solubleP": { "type": ["number", "null"] },
+        "potassiumK": { "type": ["number", "null"] },
+        "sodiumNa": { "type": ["number", "null"] },
+        "chlorideCl": { "type": ["number", "null"] },
+        "labName": { "type": "string", "maxLength": 120 },
+        "assayDate": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "sampleId", "status"]
+    },
+    "RejectedTombstone": {
+      "title": "Rejected Batch Tombstone",
+      "description": "Immutable tombstone preventing a rejected batchId from being recycled back to APPROVED.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "batchId": { "type": "string", "maxLength": 64 },
+        "sampleId": { "type": "string", "maxLength": 20 },
+        "reason": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "batchId", "sampleId", "reason", "createdAt"]
+    },
+    "BlynkConfig": {
+      "title": "Server-Owned Blynk IoT Config",
+      "description": "Server-managed Blynk Cloud config and auth token (never readable by clients directly).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "server": { "type": "string", "maxLength": 80 },
+        "phPin": { "type": "string", "maxLength": 8 },
+        "tdsPin": { "type": "string", "maxLength": 8 },
+        "relayPin": { "type": "string", "maxLength": 8 },
+        "sampleId": { "type": "string", "maxLength": 20 },
+        "deviceId": { "type": "string", "maxLength": 60 },
+        "token": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "server", "phPin", "tdsPin", "sampleId"]
+    }
+  },
+  "firestore": {
+    "/procurement/{docId}": { "schema": "ProcurementEntry", "description": "Seller procurement entries" },
+    "/consumables/{docId}": { "schema": "ConsumableItem", "description": "Seller packaging & raw stock" },
+    "/drums/{docId}": { "schema": "ProductionDrum", "description": "Scaled production drums" },
+    "/dailyTasks/{docId}": { "schema": "DailyTask", "description": "Daily submerged fermentation checklists" },
+    "/readings/{docId}": { "schema": "BatchReading", "description": "Immutable sensor & QC reading history" },
+    "/rejectedBatches/{docId}": { "schema": "RejectedTombstone", "description": "Immutable tombstones for rejected batch IDs" },
+    "/batchStates/{docId}": { "schema": "BatchState", "description": "Owner-only batch QC lock state (public QR scans served via Admin SDK endpoint /api/public/batch/:batchId)" },
+    "/bottlingRuns/{docId}": { "schema": "BottlingRun", "description": "Immutable straining & bottling yield logs" },
+    "/disposals/{docId}": { "schema": "RejectedDisposal", "description": "Immutable rejected batch disposal logs" },
+    "/orders/{docId}": { "schema": "BuyerOrder", "description": "Buyer orders & sales ledger (required: ownerId, orderDate, buyerName, sampleId, bottleSize, quantity, unitPriceInr, totalInr, paymentStatus)" },
+    "/labAssays/{docId}": { "schema": "LabAssay", "description": "Immutable optional lab ion verification assays" },
+    "/blynkConfigs/{uid}": { "schema": "BlynkConfig", "description": "Server-only Blynk Cloud auth token and pin config" }
+  }
+}

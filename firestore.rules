@@ -1,0 +1,435 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Flat owner-scoped collections under named database `banana2bio-db`.
+// - Every client-accessible document carries immutable `ownerId` == request.auth.uid.
+// - Deterministic-ID collections (`consumables`, `dailyTasks`, `batchStates`, `rejectedBatches`) bind
+//   `docId` to `request.auth.uid + '_'` on create to prevent cross-user doc-ID squatting.
+// - `rejectedBatches/{uid}_{batchId}` stores immutable tombstones for rejected batch IDs so a rejected
+//   batchId cannot be recycled back to APPROVED across multiple updates.
+// - `blynkConfigs/{uid}` holds server-managed Blynk Auth Tokens and is denied to all browser clients.
+// - Public Farmer QR scans (?batch=<ID>&owner=<UID>) are served via Admin SDK (/api/public/batch/:batchId),
+//   requiring both batchId and ownerId so no Firestore collection allows unauthenticated reads.
+// - ESP32/Blynk `readings` are written by Admin SDK only (`source == 'ESP32'`); clients may only append
+//   immutable `source == 'manual'` readings.
+//
+// Access Matrix (per collection):
+// - procurement:     owner get/list/create/update(immutable ownerId,createdAt)/delete
+// - consumables:     owner get/list/create(docId prefix uid_)/update(immutable ownerId,itemName)/delete
+// - drums:           owner get/list/create/update(immutable identity; terminal statuses locked)/delete
+// - dailyTasks:      owner get/list/create(docId uid_drumId_taskDate)/update(immutable ownerId,drumId,taskDate)/delete
+// - readings:        owner get/list/create(source=='manual'); update/delete DENIED
+// - rejectedBatches: owner get/list/create(docId uid_batchId); update/delete DENIED (immutable tombstone)
+// - batchStates:     owner get/list/create(docId uid_sampleId, manual only)/update(blocks REJECTED tombstone approval, HOLD/REJECTED bypass, lastSource erasure/spoofing)/delete(blocked when REJECTED/HOLD/locked)
+// - bottlingRuns:    owner get/list/create(requires matching unlocked safe batchStates doc); update/delete DENIED
+// - disposals:       owner get/list/create; update/delete DENIED
+// - orders:          owner get/list/create(totalInr tolerance & integer qty)/update(immutable identity/metrics,batchId)/delete
+// - labAssays:       owner get/list/create(Verified Assay requires labName, assayDate & >=1 ion value); update/delete DENIED
+// - blynkConfigs:    DENIED (Admin SDK only)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwnerDoc(data) {
+      return isAuthenticated() && data.get('ownerId', '') == request.auth.uid;
+    }
+
+    function isCreatingOwnDoc() {
+      return isAuthenticated() && request.resource.data.get('ownerId', '') == request.auth.uid;
+    }
+
+    function areImmutableUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isIsoDate(val) {
+      return val is string && val.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+    }
+
+    function isIsoDateTime(val) {
+      return val is string && val.size() <= 40 && val.matches('^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$');
+    }
+
+    function optStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function optNum(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function optNullableNum(data, key, minVal, maxVal) {
+      return !(key in data) || data[key] == null || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function optInt(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is int && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function optBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function optIsoDate(data, key) {
+      return !(key in data) || data[key] == '' || isIsoDate(data[key]);
+    }
+
+    function optIsoDateTime(data, key) {
+      return !(key in data) || isIsoDateTime(data[key]);
+    }
+
+    function isValidSampleId(sid) {
+      return sid is string && sid in ['SAMPLE_01', 'SAMPLE_02', 'SAMPLE_03', 'SAMPLE_04'];
+    }
+
+    function isSafePh(val) {
+      return val is number && val >= 3.8 && val <= 8.0;
+    }
+
+    function isSafeTds(val) {
+      return val is number && val >= 0 && val <= 2500;
+    }
+
+    function isNotRejectedTombstone(batchId) {
+      return !exists(/databases/$(database)/documents/rejectedBatches/$(request.auth.uid + '_' + batchId));
+    }
+
+    function isBatchUnlockedForBottling(sampleId, batchId) {
+      let bsPath = /databases/$(database)/documents/batchStates/$(request.auth.uid + '_' + sampleId);
+      return exists(bsPath)
+        && get(bsPath).data.get('batchId', '') == batchId
+        && get(bsPath).data.get('qcStatus', 'PENDING') in ['SAFE_ACTIVE', 'APPROVED']
+        && get(bsPath).data.get('bottlingLocked', true) == false
+        && ('latestPh' in get(bsPath).data) && isSafePh(get(bsPath).data.latestPh)
+        && ('latestTds' in get(bsPath).data) && isSafeTds(get(bsPath).data.latestTds)
+        && isNotRejectedTombstone(batchId);
+    }
+
+    function hasAtLeastOneIon(data) {
+      return (data.get('nitrateAmmoniumN', null) is number)
+        || (data.get('solubleP', null) is number)
+        || (data.get('potassiumK', null) is number)
+        || (data.get('sodiumNa', null) is number)
+        || (data.get('chlorideCl', null) is number);
+    }
+
+    function isValidProcurement(data) {
+      return data.keys().hasAll(['ownerId', 'date', 'supplier', 'material', 'quantity', 'unit', 'costInr'])
+        && data.keys().hasOnly(['ownerId', 'date', 'supplier', 'distanceKm', 'material', 'quantity', 'unit', 'costInr', 'batchId', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && isIsoDate(data.date)
+        && data.supplier is string && data.supplier.size() >= 1 && data.supplier.size() <= 120
+        && data.material is string && data.material.size() >= 1 && data.material.size() <= 80
+        && data.quantity is number && data.quantity > 0 && data.quantity <= 100000
+        && data.unit is string && data.unit in ['kg', 'pcs', 'L', 'batch']
+        && data.costInr is number && data.costInr >= 0 && data.costInr <= 10000000
+        && optNum(data, 'distanceKm', 0, 5000)
+        && optStr(data, 'batchId', 64)
+        && optIsoDateTime(data, 'createdAt');
+    }
+
+    function isValidConsumable(data) {
+      return data.keys().hasAll(['ownerId', 'itemName', 'quantity', 'unit', 'lowThreshold'])
+        && data.keys().hasOnly(['ownerId', 'itemName', 'category', 'quantity', 'unit', 'lowThreshold', 'unitCostInr', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.itemName is string && data.itemName.size() >= 1 && data.itemName.size() <= 80
+        && data.quantity is number && data.quantity >= 0 && data.quantity <= 1000000
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 16
+        && data.lowThreshold is number && data.lowThreshold >= 0 && data.lowThreshold <= 100000
+        && optStr(data, 'category', 40)
+        && optNum(data, 'unitCostInr', 0, 100000)
+        && optIsoDateTime(data, 'updatedAt');
+    }
+
+    function isValidDrum(data) {
+      return data.keys().hasAll(['ownerId', 'drumId', 'batchId', 'sampleId', 'volumeL', 'startDate', 'status'])
+        && data.keys().hasOnly(['ownerId', 'drumId', 'batchId', 'sampleId', 'volumeL', 'baselineWaterTds', 'startDate', 'targetDays', 'status', 'notes', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.drumId is string && data.drumId.matches('^[A-Z0-9_-]{1,40}$')
+        && data.batchId is string && data.batchId.matches('^[A-Z0-9_-]{1,64}$')
+        && isValidSampleId(data.sampleId)
+        && data.volumeL is number && data.volumeL > 0 && data.volumeL <= 10000
+        && isIsoDate(data.startDate)
+        && data.status is string && data.status in ['FERMENTING', 'READY_TO_STRAIN', 'BOTTLED', 'REJECTED']
+        && optNum(data, 'baselineWaterTds', 0, 20000)
+        && optInt(data, 'targetDays', 1, 90)
+        && optStr(data, 'notes', 300)
+        && optIsoDateTime(data, 'createdAt');
+    }
+
+    function isValidDailyTask(data) {
+      return data.keys().hasAll(['ownerId', 'drumId', 'taskDate'])
+        && data.keys().hasOnly(['ownerId', 'drumId', 'taskDate', 'stirred', 'solidsSubmerged', 'kahmSkimmed', 'ventChecked', 'note', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.drumId is string && data.drumId.matches('^[A-Z0-9_-]{1,40}$')
+        && isIsoDate(data.taskDate)
+        && optBool(data, 'stirred')
+        && optBool(data, 'solidsSubmerged')
+        && optBool(data, 'kahmSkimmed')
+        && optBool(data, 'ventChecked')
+        && optStr(data, 'note', 300)
+        && optIsoDateTime(data, 'updatedAt');
+    }
+
+    function isValidReading(data) {
+      return data.keys().hasAll(['ownerId', 'sampleId', 'source', 'qcResult', 'recordedAt'])
+        && data.keys().hasOnly(['ownerId', 'sampleId', 'batchId', 'ph', 'tds', 'source', 'qcTag', 'qcResult', 'recordedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && isValidSampleId(data.sampleId)
+        && data.source is string && data.source == 'manual'
+        && data.qcResult is string && data.qcResult in ['PENDING', 'SAFE_ACTIVE', 'HOLD', 'REJECTED']
+        && isIsoDateTime(data.recordedAt)
+        && optStr(data, 'batchId', 64)
+        && optNullableNum(data, 'ph', 0, 14)
+        && optNullableNum(data, 'tds', 0, 20000)
+        && optStr(data, 'qcTag', 120);
+    }
+
+    function isValidRejectedTombstone(data) {
+      return data.keys().hasAll(['ownerId', 'batchId', 'sampleId', 'reason', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'batchId', 'sampleId', 'reason', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && data.batchId is string && data.batchId.matches('^[A-Z0-9_-]{1,64}$')
+        && isValidSampleId(data.sampleId)
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 240
+        && isIsoDateTime(data.createdAt);
+    }
+
+    function isValidBatchState(data) {
+      return data.keys().hasAll(['ownerId', 'sampleId', 'batchId', 'qcStatus', 'bottlingLocked'])
+        && data.keys().hasOnly(['ownerId', 'sampleId', 'batchId', 'qcStatus', 'bottlingLocked', 'qcReason', 'latestPh', 'latestTds', 'lastSource', 'bottlingDate', 'isPublicApproved', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && isValidSampleId(data.sampleId)
+        && data.batchId is string && data.batchId.matches('^[A-Z0-9_-]{1,64}$')
+        && data.qcStatus is string && data.qcStatus in ['PENDING', 'SAFE_ACTIVE', 'HOLD', 'APPROVED', 'REJECTED']
+        && data.bottlingLocked is bool
+        && optBool(data, 'isPublicApproved')
+        && optStr(data, 'qcReason', 240)
+        && optNullableNum(data, 'latestPh', 0, 14)
+        && optNullableNum(data, 'latestTds', 0, 20000)
+        && (!('lastSource' in data) || (data.lastSource is string && data.lastSource in ['manual', 'ESP32']))
+        && optIsoDate(data, 'bottlingDate')
+        && optIsoDateTime(data, 'updatedAt')
+        && (!(data.qcStatus in ['REJECTED', 'HOLD']) || (data.bottlingLocked == true && data.get('isPublicApproved', false) == false))
+        && ((data.qcStatus != 'APPROVED' && data.get('isPublicApproved', false) == false) || (
+          data.qcStatus == 'APPROVED'
+          && data.bottlingLocked == false
+          && ('latestPh' in data) && isSafePh(data.latestPh)
+          && ('latestTds' in data) && isSafeTds(data.latestTds)
+        ));
+    }
+
+    function isValidBottlingRun(data) {
+      return data.keys().hasAll(['ownerId', 'bottlingDate', 'batchId', 'sampleId', 'drumVolumeL', 'strainedL'])
+        && data.keys().hasOnly(['ownerId', 'bottlingDate', 'batchId', 'sampleId', 'drumVolumeL', 'strainedL', 'lossPct', 'b500', 'b1', 'b5', 'bestBeforeDate', 'costInr', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && isIsoDate(data.bottlingDate)
+        && data.batchId is string && data.batchId.matches('^[A-Z0-9_-]{1,64}$')
+        && isValidSampleId(data.sampleId)
+        && data.drumVolumeL is number && data.drumVolumeL > 0 && data.drumVolumeL <= 10000
+        && data.strainedL is number && data.strainedL > 0 && data.strainedL <= data.drumVolumeL * 1.05
+        && optNum(data, 'lossPct', 0, 100)
+        && optInt(data, 'b500', 0, 20000)
+        && optInt(data, 'b1', 0, 10500)
+        && optInt(data, 'b5', 0, 2100)
+        && data.get('b500', 0) * 0.5 + data.get('b1', 0) * 1.0 + data.get('b5', 0) * 5.0 >= data.strainedL - 0.05
+        && data.get('b500', 0) * 0.5 + data.get('b1', 0) * 1.0 + data.get('b5', 0) * 5.0 <= data.strainedL + 0.05
+        && optIsoDate(data, 'bestBeforeDate')
+        && optNum(data, 'costInr', 0, 10000000)
+        && optIsoDateTime(data, 'createdAt');
+    }
+
+    function isValidDisposal(data) {
+      return data.keys().hasAll(['ownerId', 'disposalDate', 'batchId', 'sampleId', 'reason'])
+        && data.keys().hasOnly(['ownerId', 'disposalDate', 'batchId', 'sampleId', 'reason', 'litresLost', 'costLossInr', 'method', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && isIsoDate(data.disposalDate)
+        && data.batchId is string && data.batchId.matches('^[A-Z0-9_-]{1,64}$')
+        && isValidSampleId(data.sampleId)
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 160
+        && optNum(data, 'litresLost', 0, 100000)
+        && optNum(data, 'costLossInr', 0, 10000000)
+        && optStr(data, 'method', 160)
+        && optIsoDateTime(data, 'createdAt');
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll(['ownerId', 'orderDate', 'buyerName', 'sampleId', 'bottleSize', 'quantity', 'unitPriceInr', 'totalInr', 'paymentStatus'])
+        && data.keys().hasOnly(['ownerId', 'orderDate', 'buyerName', 'village', 'crop', 'sampleId', 'batchId', 'bottleSize', 'quantity', 'litres', 'unitPriceInr', 'totalInr', 'paymentStatus', 'paymentMode', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && isIsoDate(data.orderDate)
+        && data.buyerName is string && data.buyerName.size() >= 1 && data.buyerName.size() <= 120
+        && isValidSampleId(data.sampleId)
+        && data.bottleSize is string && data.bottleSize in ['500 mL', '1 L', '5 L']
+        && data.quantity is int && data.quantity > 0 && data.quantity <= 100000
+        && data.unitPriceInr is number && data.unitPriceInr >= 0 && data.unitPriceInr <= 1000000
+        && data.totalInr is number && data.totalInr >= 0 && data.totalInr <= 100000000
+        && data.totalInr >= data.quantity * data.unitPriceInr - 0.01
+        && data.totalInr <= data.quantity * data.unitPriceInr + 0.01
+        && data.paymentStatus is string && data.paymentStatus in ['Paid', 'Pending']
+        && optStr(data, 'village', 80)
+        && optStr(data, 'crop', 40)
+        && optStr(data, 'batchId', 64)
+        && optNum(data, 'litres', 0, 500000)
+        && (!('paymentMode' in data) || (data.paymentMode is string && data.paymentMode in ['UPI', 'Cash', 'Credit', 'Bank Transfer']))
+        && optIsoDateTime(data, 'createdAt');
+    }
+
+    function isValidLabAssay(data) {
+      return data.keys().hasAll(['ownerId', 'sampleId', 'status'])
+        && data.keys().hasOnly(['ownerId', 'sampleId', 'batchId', 'status', 'nitrateAmmoniumN', 'solubleP', 'potassiumK', 'sodiumNa', 'chlorideCl', 'labName', 'assayDate', 'createdAt'])
+        && data.ownerId is string && data.ownerId.size() <= 128
+        && isValidSampleId(data.sampleId)
+        && data.status is string && data.status in ['Pending Lab Assay', 'Verified Assay']
+        && optStr(data, 'batchId', 64)
+        && optNullableNum(data, 'nitrateAmmoniumN', 0, 100000)
+        && optNullableNum(data, 'solubleP', 0, 100000)
+        && optNullableNum(data, 'potassiumK', 0, 100000)
+        && optNullableNum(data, 'sodiumNa', 0, 100000)
+        && optNullableNum(data, 'chlorideCl', 0, 100000)
+        && optStr(data, 'labName', 120)
+        && optIsoDate(data, 'assayDate')
+        && (data.status != 'Verified Assay' || (data.get('labName', '').size() >= 1 && isIsoDate(data.get('assayDate', '')) && hasAtLeastOneIon(data)))
+        && optIsoDateTime(data, 'createdAt');
+    }
+
+    match /procurement/{docId} {
+      allow get, list, delete: if isOwnerDoc(resource.data);
+      allow create: if isCreatingOwnDoc() && isValidProcurement(request.resource.data);
+      allow update: if isOwnerDoc(resource.data) && isValidProcurement(request.resource.data) && areImmutableUnchanged(['ownerId', 'createdAt']);
+    }
+
+    match /consumables/{docId} {
+      allow get, list, delete: if isOwnerDoc(resource.data);
+      allow create: if isCreatingOwnDoc()
+        && isValidConsumable(request.resource.data)
+        && docId.size() > request.auth.uid.size() + 1
+        && docId[0:request.auth.uid.size() + 1] == request.auth.uid + '_';
+      allow update: if isOwnerDoc(resource.data) && isValidConsumable(request.resource.data) && areImmutableUnchanged(['ownerId', 'itemName']);
+    }
+
+    match /drums/{docId} {
+      allow get, list: if isOwnerDoc(resource.data);
+      allow delete: if isOwnerDoc(resource.data)
+        && !(resource.data.get('status', '') in ['BOTTLED', 'REJECTED']);
+      allow create: if isCreatingOwnDoc() && isValidDrum(request.resource.data);
+      allow update: if isOwnerDoc(resource.data)
+        && isValidDrum(request.resource.data)
+        && areImmutableUnchanged(['ownerId', 'drumId', 'batchId', 'sampleId', 'volumeL', 'startDate', 'createdAt'])
+        && (!(resource.data.get('status', '') in ['BOTTLED', 'REJECTED']) || request.resource.data.status == resource.data.get('status', ''));
+    }
+
+    match /dailyTasks/{docId} {
+      allow get, list, delete: if isOwnerDoc(resource.data);
+      allow create: if isCreatingOwnDoc()
+        && isValidDailyTask(request.resource.data)
+        && docId == request.auth.uid + '_' + request.resource.data.drumId + '_' + request.resource.data.taskDate;
+      allow update: if isOwnerDoc(resource.data)
+        && isValidDailyTask(request.resource.data)
+        && areImmutableUnchanged(['ownerId', 'drumId', 'taskDate']);
+    }
+
+    match /readings/{docId} {
+      allow get, list: if isOwnerDoc(resource.data);
+      allow create: if isCreatingOwnDoc() && isValidReading(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /rejectedBatches/{docId} {
+      allow list: if isOwnerDoc(resource.data);
+      allow get: if isAuthenticated() && (
+        (resource == null && docId.size() > request.auth.uid.size() + 1 && docId[0:request.auth.uid.size() + 1] == request.auth.uid + '_')
+        || (resource != null && resource.data.get('ownerId', '') == request.auth.uid)
+      );
+      allow create: if isCreatingOwnDoc()
+        && isValidRejectedTombstone(request.resource.data)
+        && docId == request.auth.uid + '_' + request.resource.data.batchId;
+      allow update, delete: if false;
+    }
+
+    match /batchStates/{docId} {
+      allow get, list: if isOwnerDoc(resource.data);
+      allow create: if isCreatingOwnDoc()
+        && isValidBatchState(request.resource.data)
+        && docId == request.auth.uid + '_' + request.resource.data.sampleId
+        && (!('lastSource' in request.resource.data) || request.resource.data.lastSource == 'manual')
+        && (!(request.resource.data.qcStatus in ['SAFE_ACTIVE', 'APPROVED']) || isNotRejectedTombstone(request.resource.data.batchId))
+        && (request.resource.data.qcStatus != 'REJECTED' || existsAfter(/databases/$(database)/documents/rejectedBatches/$(request.auth.uid + '_' + request.resource.data.batchId)));
+      allow update: if isOwnerDoc(resource.data)
+        && isValidBatchState(request.resource.data)
+        && areImmutableUnchanged(['ownerId', 'sampleId'])
+        && (!(request.resource.data.qcStatus in ['SAFE_ACTIVE', 'APPROVED']) || isNotRejectedTombstone(request.resource.data.batchId))
+        && (request.resource.data.qcStatus != 'REJECTED' || existsAfter(/databases/$(database)/documents/rejectedBatches/$(request.auth.uid + '_' + request.resource.data.batchId)))
+        && (
+          resource.data.get('qcStatus', 'PENDING') != 'REJECTED'
+          || request.resource.data.qcStatus == 'REJECTED'
+          || (request.resource.data.batchId != resource.data.get('batchId', '') && request.resource.data.qcStatus != 'APPROVED')
+        )
+        && (
+          resource.data.get('qcStatus', 'PENDING') != 'HOLD'
+          || request.resource.data.qcStatus == 'HOLD'
+          || (request.resource.data.batchId != resource.data.get('batchId', '') && request.resource.data.qcStatus != 'APPROVED')
+          || (
+            isSafePh(request.resource.data.get('latestPh', -1))
+            && isSafeTds(request.resource.data.get('latestTds', -1))
+            && request.resource.data.qcStatus in ['SAFE_ACTIVE', 'APPROVED']
+          )
+        )
+        && (!('lastSource' in resource.data) || 'lastSource' in request.resource.data)
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['batchId', 'latestPh', 'latestTds', 'qcReason'])
+          || request.resource.data.get('lastSource', '') == 'manual'
+        )
+        && (
+          !('lastSource' in request.resource.data)
+          || request.resource.data.lastSource == 'manual'
+          || request.resource.data.lastSource == resource.data.get('lastSource', '')
+        );
+      allow delete: if isOwnerDoc(resource.data)
+        && !(resource.data.get('qcStatus', 'PENDING') in ['REJECTED', 'HOLD'])
+        && resource.data.get('bottlingLocked', false) == false;
+    }
+
+    match /bottlingRuns/{docId} {
+      allow get, list: if isOwnerDoc(resource.data);
+      allow create: if isCreatingOwnDoc()
+        && isValidBottlingRun(request.resource.data)
+        && isBatchUnlockedForBottling(request.resource.data.sampleId, request.resource.data.batchId);
+      allow update, delete: if false;
+    }
+
+    match /disposals/{docId} {
+      allow get, list: if isOwnerDoc(resource.data);
+      allow create: if isCreatingOwnDoc() && isValidDisposal(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    match /orders/{docId} {
+      allow get, list, delete: if isOwnerDoc(resource.data);
+      allow create: if isCreatingOwnDoc() && isValidOrder(request.resource.data);
+      allow update: if isOwnerDoc(resource.data)
+        && isValidOrder(request.resource.data)
+        && areImmutableUnchanged(['ownerId', 'orderDate', 'buyerName', 'village', 'crop', 'sampleId', 'batchId', 'bottleSize', 'quantity', 'litres', 'unitPriceInr', 'totalInr', 'createdAt'])
+        && (resource.data.get('paymentStatus', 'Pending') != 'Paid' || request.resource.data.paymentStatus == 'Paid');
+    }
+
+    match /labAssays/{docId} {
+      allow get, list: if isOwnerDoc(resource.data);
+      allow create: if isCreatingOwnDoc() && isValidLabAssay(request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // Server-only Blynk Cloud credentials & tokens (Admin SDK only)
+    match /blynkConfigs/{uid} {
+      allow read, write: if false;
+    }
+
+    // Default deny everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
