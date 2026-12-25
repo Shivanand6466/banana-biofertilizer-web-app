@@ -76,7 +76,6 @@ const state = {
   aiMessages: [
     { role: 'assistant', text: 'Hello! I am your Banana2Bio Seller Assistant. Ask about submerged aqueous fermentation, jaggery, wood ash, Kahm yeast vs mold, NPK honesty, Batch M1–3..M9–10, QC locks, or Blynk ESP32.' }
   ],
-  listening: false,
   qrSelectedSid: 'SAMPLE_01',
   confirmKey: '',
   farmerBatch: null,
@@ -90,9 +89,6 @@ const state = {
 
 let unsubs = [];
 let toastTimer = null;
-let rec = null;
-let silenceTimer = null;
-let committedSpeech = '';
 
 function todayISO() {
   return new Date().toISOString().slice(0, 10);
@@ -1206,7 +1202,7 @@ function renderAiPopup() {
     <div class="fixed bottom-4 right-4 z-50 no-print">
       ${state.aiOpen ? `<div class="hub-bg w-[340px] sm:w-[370px] rounded-2xl border border-emerald-700/30 shadow-2xl overflow-hidden mb-2 flex flex-col max-h-[500px]">
         <div class="flex items-center justify-between px-4 py-2.5 text-white" style="background:linear-gradient(135deg,#123D24,#2E7D32);">
-          <div class="text-xs font-extrabold">✨ Banana2Bio AI &amp; Voice</div>
+          <div class="text-xs font-extrabold">✨ Banana2Bio AI Assistant</div>
           <div class="flex items-center gap-2">
             <select id="aiLangSel" class="text-[11px] font-bold rounded px-1.5 py-0.5 text-[#123524] bg-white">
               <option value="en-IN" ${state.aiLang === 'en-IN' ? 'selected' : ''}>EN</option>
@@ -1219,7 +1215,6 @@ function renderAiPopup() {
           ${state.aiMessages.map((m) => `<div class="${m.role === 'user' ? 'bg-emerald-700 text-white ml-8' : 'bg-white text-[#143322] border border-[#DCE8D8] mr-6'} rounded-xl px-3 py-2 shadow-sm">${esc(m.text)}</div>`).join('')}
         </div>
         <form id="aiForm" class="p-2 bg-white border-t border-[#DCE8D8] flex items-center gap-1.5">
-          <button type="button" id="aiMicBtn" class="px-2.5 py-1.5 rounded-lg text-xs font-bold ${state.listening ? 'bg-red-600 text-white' : 'bg-emerald-100 text-emerald-900'}">${state.listening ? '⏹ Stop' : '🎤'}</button>
           <input id="aiInput" placeholder="${state.aiLang === 'te-IN' ? 'ఇక్కడ అడగండి...' : 'Ask about batches, fermentation...'}" class="flex-1 text-xs px-2.5 py-1.5 rounded-lg border border-[#DCE8D8] outline-none" />
           <button type="submit" class="px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold">➤</button>
         </form>
@@ -1240,68 +1235,6 @@ function sendAiPrompt(text) {
   render();
   const box = document.getElementById('aiMsgs');
   if (box) box.scrollTop = box.scrollHeight;
-  speakText(ans, state.aiLang);
-}
-
-function stopContinuousMic(submitNow) {
-  clearTimeout(silenceTimer);
-  silenceTimer = null;
-  state.listening = false;
-  try { rec?.stop(); } catch {}
-  rec = null;
-  if (submitNow) {
-    const inp = document.getElementById('aiInput');
-    const txt = (inp?.value || committedSpeech).trim();
-    committedSpeech = '';
-    if (txt) sendAiPrompt(txt);
-    else render();
-  } else {
-    render();
-  }
-}
-
-function startContinuousMic() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) return showToast('Speech recognition is supported in Chrome or Edge.', 'err');
-  committedSpeech = '';
-  state.listening = true;
-  render();
-
-  const instance = new SR();
-  instance.lang = state.aiLang;
-  instance.continuous = true;
-  instance.interimResults = true;
-  rec = instance;
-
-  const bumpSilence = () => {
-    clearTimeout(silenceTimer);
-    silenceTimer = setTimeout(() => {
-      if (state.listening) stopContinuousMic(true);
-    }, 4000);
-  };
-
-  instance.onresult = (e) => {
-    let interim = '';
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const tr = e.results[i][0].transcript;
-      if (e.results[i].isFinal) committedSpeech += tr + ' ';
-      else interim += tr;
-    }
-    const inp = document.getElementById('aiInput');
-    if (inp) inp.value = (committedSpeech + interim).trim();
-    bumpSilence();
-  };
-  instance.onerror = (e) => {
-    if (e.error === 'no-speech') return;
-    stopContinuousMic(false);
-    showToast(`Mic error: ${e.error}`, 'err');
-  };
-  instance.onend = () => {
-    if (state.listening) {
-      try { instance.start(); } catch {}
-    }
-  };
-  try { instance.start(); } catch {}
 }
 
 function render() {
@@ -1927,19 +1860,16 @@ function bindEvents() {
     } catch (err) { showToast(err.message, 'err'); }
   };
 
-  // Floating AI & Voice popup
+  // Floating AI Assistant popup (text chat only)
   const fab = document.getElementById('aiFabBtn');
   if (fab) fab.onclick = () => { state.aiOpen = !state.aiOpen; render(); };
   const acl = document.getElementById('aiCloseBtn');
-  if (acl) acl.onclick = () => { stopContinuousMic(false); state.aiOpen = false; render(); };
+  if (acl) acl.onclick = () => { state.aiOpen = false; render(); };
   const al = document.getElementById('aiLangSel');
   if (al) al.onchange = () => { state.aiLang = al.value; render(); };
-  const am = document.getElementById('aiMicBtn');
-  if (am) am.onclick = () => { if (state.listening) stopContinuousMic(true); else startContinuousMic(); };
   const aif = document.getElementById('aiForm');
   if (aif) aif.onsubmit = (e) => {
     e.preventDefault();
-    if (state.listening) return stopContinuousMic(true);
     const inp = document.getElementById('aiInput');
     sendAiPrompt(inp?.value || '');
   };
